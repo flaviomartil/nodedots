@@ -330,6 +330,26 @@ describe("extraction units", () => {
     }
   });
 
+  it("matches Pages Router catch-all fetches in analyze()", async () => {
+    const clientContent = [
+      'fetch("/api/docs/intro");',
+      'fetch("/api/docs/guides/setup");',
+      'fetch("/api/files");',
+      'fetch("/api/files/a/b");',
+      'fetch("/api/docs");',
+    ].join("\n");
+    const report = await analyze({
+      files: [
+        { path: "pages/api/docs/[...slug].ts", content: "export default function handler() {}\n" },
+        { path: "pages/api/files/[[...path]].ts", content: "export default function handler() {}\n" },
+        { path: "src/client.ts", content: clientContent },
+      ],
+      changes: [{ path: "src/client.ts", base: null, head: clientContent }],
+    }, { enrichment: false });
+    const routeFindings = report.missing.filter((item) => item.ruleId === "API_ROUTE_001");
+    expect(routeFindings.map((item) => item.title)).toEqual(["No route matches /api/docs"]);
+  });
+
   it("matches fetched URLs against patterns", () => {
     expect(matchRoute("/api/team/:id", "/api/team/123")).toBe(true);
     expect(matchRoute("/api/team/:id", "/api/team/123/members")).toBe(false);
