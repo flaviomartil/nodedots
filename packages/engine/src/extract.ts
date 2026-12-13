@@ -82,10 +82,17 @@ export interface PrismaEnum {
   line: number;
 }
 
+export interface StarReexport {
+  specifier: string;
+  line: number;
+}
+
 export interface ExtractedFile {
   path: string;
   imports: ImportRef[];
   namedImports: NamedImport[];
+  /** `export * from "..."` targets: names flow through this file unchanged. */
+  starReexports: StarReexport[];
   exports: ExportDef[];
   envRefs: EnvRef[];
   fetches: FetchCall[];
@@ -311,6 +318,7 @@ function emptyExtraction(path: string): ExtractedFile {
     path,
     imports: [],
     namedImports: [],
+    starReexports: [],
     exports: [],
     envRefs: [],
     fetches: [],
@@ -331,7 +339,7 @@ export function extractFile(path: string, content: string): ExtractedFile {
   if (kind === null) return result;
   const source = parseSource(path, content, kind);
   const line = (node: ts.Node) => source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
-  const { imports, namedImports, exports, envRefs, fetches, optionLists, dynamicLines, testNames } = result;
+  const { imports, namedImports, starReexports, exports, envRefs, fetches, optionLists, dynamicLines, testNames } = result;
 
   const locals = localDeclarations(source);
   const addExport = (
@@ -380,7 +388,11 @@ export function extractFile(path: string, content: string): ExtractedFile {
       const specifier = statement.moduleSpecifier === undefined ? null : literalText(statement.moduleSpecifier);
       if (specifier !== null) imports.push({ specifier, line: line(statement), dynamic: false });
       const clause = statement.exportClause;
-      if (clause === undefined) return;
+      if (clause === undefined) {
+        // `export * from "./x"`: every name of ./x flows through this file.
+        if (specifier !== null) starReexports.push({ specifier, line: line(statement) });
+        return;
+      }
       if (ts.isNamespaceExport(clause)) {
         addExport(moduleName(clause.name), statement, { kind: "reexport" });
         return;
@@ -580,42 +592,37 @@ export function parsePrisma(path: string, content: string): { models: PrismaMode
 }
 
 const APP_ROUTE_FILE = /(^|\/)app\/(?:(.+?)\/)?(page|route|layout|loading|error)\.(tsx?|jsx?|mdx?)$/;
-const PAGES_API_FILE = /(^|\/)(?:src\/)?pages\/api\/(.+)\.(tsx?|jsx?)$/;
+const PAGES_API_FILE = /(^|\/)pages\/api\/(.+)\.(?:tsx?|jsx?|mts|cts|mjs|cjs)$/;
 
-/** Map Next.js App Router files to route patterns (`[id]` → `:id`). */
+function mapRouteSegment(segment: string): string {
+  const optionalCatchAll = /^\[\[\.\.\.([^\]]+)\]\]$/.exec(segment);
+  if (optionalCatchAll?.[1]) return `:${optionalCatchAll[1]}*`;
+  const catchAll = /^\[\.\.\.([^\]]+)\]$/.exec(segment);
+  if (catchAll?.[1]) return `:${catchAll[1]}+`;
+  const dynamic = /^\[([^\]]+)\]$/.exec(segment);
+  return dynamic?.[1] ? `:${dynamic[1]}` : segment;
+}
+
+/** Map Next.js App Router and Pages Router API files to route patterns (`[id]` -> `:id`, `[...s]` -> `:s+`, `[[...s]]` -> `:s*`). */
 export function toRoutePattern(path: string): string | null {
-  const match = APP_ROUTE_FILE.exec(path.replace(/\\/g, "/"));
+  const normalized = path.replace(/\\/g, "/");
+  const match = APP_ROUTE_FILE.exec(normalized);
   if (match) {
     const middle = match[2] ?? "";
     const segments = middle
       .split("/")
       .filter(Boolean)
       .filter((segment) => !(segment.startsWith("(") && segment.endsWith(")")))
-      .map((segment) => {
-        const dynamic = /^\[(\.\.\.)?([^\]]+)\]$/.exec(segment);
-        return dynamic?.[2] ? `:${dynamic[2]}` : segment;
-      });
+      .map(mapRouteSegment);
     return `/${segments.join("/")}`;
   }
-  const pagesMatch = PAGES_API_FILE.exec(path.replace(/\\/g, "/"));
+  const pagesMatch = PAGES_API_FILE.exec(normalized);
   if (pagesMatch) {
-    const segmentsStr = pagesMatch[2];
-    const segments = segmentsStr
-      .split("/")
-      .filter(Boolean)
-      .filter((segment) => !(segment.startsWith("(") && segment.endsWith(")")))
-      .map((segment) => {
-        const dynamic = /^\[(\.\.\.)?([^\]]+)\]$/.exec(segment);
-        return dynamic?.[2] ? `:${dynamic[2]}` : segment;
-      });
-    const hasIndex = segments.includes("index");
-    if (hasIndex) {
-      const filtered = segments.filter((s) => s !== "index");
-      if (filtered.length === 0) return "/api";
-      return "/api/" + filtered.join("/");
+    const segments = (pagesMatch[2] ?? "").split("/").filter(Boolean).map(mapRouteSegment);
+    if (segments[segments.length - 1] === "index") {
+      segments.pop();
     }
-    if (segments.length === 0) return "/api";
-    return "/api/" + segments.join("/");
+    return segments.length === 0 ? "/api" : `/api/${segments.join("/")}`;
   }
   return null;
 }
@@ -638,7 +645,7 @@ function handlerName(statement: ts.Statement): { name: string; node: ts.Node }[]
 export function extractRoute(path: string, content: string): RouteDef | null {
   const pattern = toRoutePattern(path);
   if (pattern === null) return null;
-  const isPagesApi = /(^|\/)pages\/api\//.test(path.replace(/\\/g, "/"));
+  const isPagesApi = PAGES_API_FILE.test(path.replace(/\\/g, "/"));
   const isRouteFile = /(^|\/)route\.(tsx?|jsx?)$/.test(path.replace(/\\/g, "/"));
   if (!isRouteFile && !isPagesApi) return null;
   const kind = scriptKindOf(path);
@@ -658,25 +665,34 @@ export function extractRoute(path: string, content: string): RouteDef | null {
       for (const element of statement.exportClause.elements) record(element.name.text, element);
     }
   }
-  if (isPagesApi) {
-    if (methods.length === 0) {
-      // Pages Router API route with default export handles all methods
-      return { route: pattern, methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"], methodLines: {}, path, line: 1 };
-    }
-  }
   return { route: pattern, methods, methodLines, path, line: 1 };
 }
 
 /**
  * Match a fetched URL against a route pattern. Query strings and hashes are
- * ignored; `:param` segments match any single path segment, and a URL
- * segment built from a template substitution (`${}`) matches any pattern
- * segment because its runtime value is unknown.
+ * ignored; `:param` segments match any single path segment, `:param+` matches
+ * one or more trailing segments, `:param*` matches zero or more trailing
+ * segments, and a URL segment built from a template substitution (`${}`)
+ * matches any pattern segment because its runtime value is unknown.
  */
 export function matchRoute(pattern: string, url: string): boolean {
   const clean = url.split("?")[0]?.split("#")[0] ?? url;
   const patternSegments = pattern.split("/").filter(Boolean);
   const urlSegments = clean.split("/").filter(Boolean);
+  const last = patternSegments[patternSegments.length - 1];
+  const isOptionalCatchAll = last !== undefined && last.startsWith(":") && last.endsWith("*");
+  const isCatchAll = last !== undefined && last.startsWith(":") && last.endsWith("+");
+
+  if (isOptionalCatchAll || isCatchAll) {
+    const prefix = patternSegments.slice(0, -1);
+    const minLength = isCatchAll ? prefix.length + 1 : prefix.length;
+    if (urlSegments.length < minLength) return false;
+    return prefix.every(
+      (segment, index) =>
+        segment.startsWith(":") || segment === urlSegments[index] || (urlSegments[index] ?? "").includes("${}"),
+    );
+  }
+
   if (patternSegments.length !== urlSegments.length) return false;
   return patternSegments.every(
     (segment, index) =>
