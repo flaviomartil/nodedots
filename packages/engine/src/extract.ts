@@ -591,7 +591,7 @@ export function parsePrisma(path: string, content: string): { models: PrismaMode
   return { models, enums };
 }
 
-const APP_ROUTE_FILE = /(^|\/)app\/(?:(.+?)\/)?(page|route|layout|loading|error)\.(tsx?|jsx?|mdx?)$/;
+const APP_ROUTE_FILE = /(^|\/)app\/(?:(.+?)\/)?(page|route|layout|loading|error)\.(tsx?|jsx?|mts|cts|mjs|cjs|mdx?)$/;
 const PAGES_API_FILE = /(^|\/)pages\/api\/(.+)\.(?:tsx?|jsx?|mts|cts|mjs|cjs)$/;
 
 function mapRouteSegment(segment: string): string {
@@ -645,8 +645,9 @@ function handlerName(statement: ts.Statement): { name: string; node: ts.Node }[]
 export function extractRoute(path: string, content: string): RouteDef | null {
   const pattern = toRoutePattern(path);
   if (pattern === null) return null;
-  const isPagesApi = PAGES_API_FILE.test(path.replace(/\\/g, "/"));
-  const isRouteFile = /(^|\/)route\.(tsx?|jsx?)$/.test(path.replace(/\\/g, "/"));
+  const normalized = path.replace(/\\/g, "/");
+  const isPagesApi = PAGES_API_FILE.test(normalized);
+  const isRouteFile = /(^|\/)route\.(tsx?|jsx?|mts|cts|mjs|cjs)$/.test(normalized);
   if (!isRouteFile && !isPagesApi) return null;
   const kind = scriptKindOf(path);
   const methods: string[] = [];

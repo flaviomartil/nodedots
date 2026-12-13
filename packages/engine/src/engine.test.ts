@@ -350,6 +350,54 @@ describe("extraction units", () => {
     expect(routeFindings.map((item) => item.title)).toEqual(["No route matches /api/docs"]);
   });
 
+  it("keeps a non-trailing index segment in Pages Router patterns", async () => {
+    const clientContent = ['fetch("/api/index/foo");', 'fetch("/api/foo");'].join("\n");
+    const report = await analyze({
+      files: [
+        { path: "pages/api/index/foo.ts", content: "export default function handler() {}\n" },
+        { path: "src/client.ts", content: clientContent },
+      ],
+      changes: [{ path: "src/client.ts", base: null, head: clientContent }],
+    }, { enrichment: false });
+    const routeFindings = report.missing.filter((item) => item.ruleId === "API_ROUTE_001");
+    expect(routeFindings.map((item) => item.title)).toEqual(["No route matches /api/foo"]);
+  });
+
+  it("recognizes Pages Router API files with .mts/.mjs/.cts/.cjs extensions in analyze()", async () => {
+    const clientContent = [
+      'fetch("/api/health");',
+      'fetch("/api/ping");',
+      'fetch("/api/echo");',
+      'fetch("/api/legacy");',
+      'fetch("/api/nope");',
+    ].join("\n");
+    const report = await analyze({
+      files: [
+        { path: "pages/api/health.mts", content: "export default function handler() {}\n" },
+        { path: "pages/api/ping.mjs", content: "export default function handler() {}\n" },
+        { path: "pages/api/echo.cts", content: "export default function handler() {}\n" },
+        { path: "pages/api/legacy.cjs", content: "module.exports = function handler() {};\n" },
+        { path: "src/client.ts", content: clientContent },
+      ],
+      changes: [{ path: "src/client.ts", base: null, head: clientContent }],
+    }, { enrichment: false });
+    const routeFindings = report.missing.filter((item) => item.ruleId === "API_ROUTE_001");
+    expect(routeFindings.map((item) => item.title)).toEqual(["No route matches /api/nope"]);
+  });
+
+  it("treats a method-less Pages Router handler as handling any method", async () => {
+    const clientContent = 'fetch("/api/users", { method: "POST" });\nfetch("/api/users", { method: "DELETE" });\n';
+    const report = await analyze({
+      files: [
+        { path: "pages/api/users.ts", content: "export default function handler() {}\n" },
+        { path: "src/client.ts", content: clientContent },
+      ],
+      changes: [{ path: "src/client.ts", base: null, head: clientContent }],
+    }, { enrichment: false });
+    expect(report.missing.filter((item) => item.ruleId === "API_ROUTE_001")).toHaveLength(0);
+    expect(report.conflicting.filter((item) => item.ruleId === "API_METHOD_001")).toHaveLength(0);
+  });
+
   it("matches fetched URLs against patterns", () => {
     expect(matchRoute("/api/team/:id", "/api/team/123")).toBe(true);
     expect(matchRoute("/api/team/:id", "/api/team/123/members")).toBe(false);
